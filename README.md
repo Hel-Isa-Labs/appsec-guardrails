@@ -25,9 +25,9 @@ mandatory. A nightly job finds and reports drift.
 2. **No impossible rules.** `sync.py` only requires the gate once the caller exists on the default branch,
    and only adds the CodeQL code scanning rule once code scanning is configured (flagship repos get
    CodeQL default setup turned on first). Previously, a repo required CodeQL results with no CodeQL.
-3. **Merge without self-approval.** GitHub never lets an author approve their own PR, so for a single
-   maintainer the rulesets require a PR and a green gate, with 0 approvals. Admin bypass is allowed
-   only through a PR (`bypass_mode: pull_request`), never by pushing straight to `main`.
+3. **Merge without self-approval or bypass.** GitHub never lets an author approve their own PR, so for a
+   single maintainer the rulesets require a PR and green checks with 0 approvals, and nobody is a
+   bypass actor. Every change, including the owner's, goes through a PR.
 4. **Versioned rollout.** Repos pin `gate.yml@v1`. Changes are dogfooded on this repo's own CI,
    then the `v1` tag moves. Breaking changes ship as `v2`.
 5. **Exceptions are data.** Opt-outs live in `catalog.yaml` with reason, owner and an expiry of at most
@@ -37,12 +37,17 @@ mandatory. A nightly job finds and reports drift.
 
 | Control | baseline | flagship |
 |---|---|---|
-| PR required, no force-push, no deletion of default branch | yes | yes |
-| `appsec-gate / result` must pass | yes | yes |
-| Review threads resolved before merge | yes | yes |
-| Linear history | | yes |
-| Signed commits | | yes |
+| PR required (0 approvals, squash only, review threads resolved) | yes | yes |
+| No force-push, no deletion of default branch, no bypass actors | yes | yes |
+| Linear history and signed commits | yes | yes |
+| `appsec-gate / result` must pass (once the caller is merged) | yes | yes |
+| Repo-specific checks from `extra_checks` in the catalog | per repo | per repo |
 | CodeQL results (no high+ security alerts) | | yes |
+
+`sync.py` replaces the hand-made `main-standard` rulesets (listed under `replaces` in the catalog)
+once the catalog rulesets are live, and uploads a JSON backup of anything it deletes as a workflow artifact.
+It also flags disabled workflows, because a disabled workflow never reports and blocks every PR that
+requires its check.
 
 ## Onboarding a repo
 
@@ -55,7 +60,7 @@ New repos created from `repository-template` already include the caller.
 ## Setup
 
 Create a fine-grained PAT for the governed repos with Administration (read/write), Contents (read/write),
-Pull requests (read/write) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
+Pull requests (read/write), Workflows (read/write, needed to add the caller under `.github/workflows`) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
 repository secret.
 
 ## Moving to a GitHub organization later
