@@ -48,6 +48,9 @@ class GitHub:
 
     def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, object]:
         url = path if path.startswith("http") else f"{API}{path}"
+        # Only ever talk to the GitHub API over HTTPS (blocks file:// and other schemes).
+        if urllib.parse.urlsplit(url).scheme != "https" or not url.startswith(API):
+            raise ValueError(f"refusing non-GitHub-API URL: {url}")
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Accept", "application/vnd.github+json")
@@ -58,7 +61,8 @@ class GitHub:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            # URL is validated above to be https://<GITHUB_API_URL>/...
+            with urllib.request.urlopen(req, timeout=30) as resp:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
                 raw = resp.read()
                 return resp.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
