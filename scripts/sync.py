@@ -277,7 +277,7 @@ def main() -> int:
             continue
         cfg = cfg or {}
         tier = cfg.get("tier", catalog["defaults"]["tier"])
-        facts = repo_facts(gh, owner, repo, caller_path)
+        facts = repo_facts(gh, owner, repo, cfg.get("caller_path", caller_path))
         lines.append(f"## {repo} ({tier})")
         if not facts["exists"]:
             drift += 1

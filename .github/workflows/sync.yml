@@ -53,8 +53,10 @@ jobs:
             apply+callers) args+=(--apply --add-caller) ;;
           esac
           [ -n "$REPO" ] && args+=(--repo "$REPO")
-          python scripts/sync.py "${args[@]}"
-          rc=$?
+          # The step shell runs with -e, so capture the exit code instead of letting
+          # a non-zero "drift found" result abort before the report and issue steps.
+          rc=0
+          python scripts/sync.py "${args[@]}" || rc=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
       - name: Open or update drift issue

@@ -31,7 +31,7 @@ repos:
   bug-bounty-triage-playbook: { stack: [docs] }
   hel-isa:                  { stack: [docs] }
   hel-isa.github.io:        { stack: [ruby] }
-  appsec-guardrails:        { stack: [actions] }
+  appsec-guardrails:        { stack: [actions], caller_path: .github/workflows/ci.yml }  # dogfoods gate.yml locally
 
 # Not governed (listed so the gap is visible, not forgotten)
 excluded:
