@@ -227,23 +227,64 @@ def enable_codeql(gh: GitHub, owner: str, repo: str) -> str:
     return f"FAILED to enable CodeQL default setup ({s}): {body}"
 
 
+def _signed_commit(gh: GitHub, owner: str, repo: str, branch: str, head_oid: str,
+                   path: str, content: bytes, headline: str) -> tuple[bool, str]:
+    """Commit one file with GraphQL createCommitOnBranch.
+
+    GitHub signs commits made this way (they show as Verified), so they satisfy
+    the `required_signatures` rule. REST contents-API commits made with a PAT are
+    unsigned and leave the PR blocked by "Commits must have verified signatures".
+    """
+    query = """
+    mutation($input: CreateCommitOnBranchInput!) {
+      createCommitOnBranch(input: $input) { commit { oid url } }
+    }"""
+    variables = {"input": {
+        "branch": {"repositoryNameWithOwner": f"{owner}/{repo}", "branchName": branch},
+        "message": {"headline": headline},
+        "expectedHeadOid": head_oid,
+        "fileChanges": {"additions": [{"path": path, "contents": base64.b64encode(content).decode()}]},
+    }}
+    s, body = gh.request("POST", "/graphql", {"query": query, "variables": variables})
+    if s != 200 or not isinstance(body, dict) or body.get("errors"):
+        return False, f"{s}: {body.get('errors') if isinstance(body, dict) else body}"
+    return True, body["data"]["createCommitOnBranch"]["commit"]["oid"]
+
+
 def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: str) -> str:
     branch = "appsec-guardrails/add-caller"
     s, ref = gh.get(f"/repos/{owner}/{repo}/git/ref/heads/{base}")
     if s != 200:
         return f"FAILED to read {base} ({s})"
-    s, _ = gh.request("POST", f"/repos/{owner}/{repo}/git/refs",
-                      {"ref": f"refs/heads/{branch}", "sha": ref["object"]["sha"]})
-    if s not in (201, 422):  # 422: branch already exists
-        return f"FAILED to create branch ({s})"
-    content = base64.b64encode(CALLER_SRC.read_bytes()).decode()
-    s, body = gh.request("PUT", f"/repos/{owner}/{repo}/contents/{caller_path}", {
-        "message": "ci: add central AppSec gate (appsec-guardrails)",
-        "content": content,
-        "branch": branch,
-    })
-    if s not in (200, 201, 422):
-        return f"FAILED to commit caller ({s}): {body}"
+    base_sha = ref["object"]["sha"]
+
+    # The bot owns this branch. If it exists but its tip is not a verified commit on
+    # top of the current base (e.g. left by an older, unsigned run), reset it.
+    s, tip = gh.get(f"/repos/{owner}/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
+    if s == 200:
+        verified = tip["commit"].get("verification", {}).get("verified", False)
+        parents = [p["sha"] for p in tip.get("parents", [])]
+        if verified and parents == [base_sha]:
+            head_oid = None  # already has a signed caller commit on the current base
+        else:
+            s, body = gh.request("PATCH", f"/repos/{owner}/{repo}/git/refs/heads/{branch}",
+                                 {"sha": base_sha, "force": True})
+            if s != 200:
+                return f"FAILED to reset branch ({s}): {body}"
+            head_oid = base_sha
+    else:
+        s, body = gh.request("POST", f"/repos/{owner}/{repo}/git/refs",
+                             {"ref": f"refs/heads/{branch}", "sha": base_sha})
+        if s != 201:
+            return f"FAILED to create branch ({s}): {body}"
+        head_oid = base_sha
+
+    if head_oid:
+        ok, detail = _signed_commit(gh, owner, repo, branch, head_oid, caller_path,
+                                    CALLER_SRC.read_bytes(), "ci: add central AppSec gate (appsec-guardrails)")
+        if not ok:
+            return f"FAILED to commit caller ({detail})"
+
     s, pr = gh.request("POST", f"/repos/{owner}/{repo}/pulls", {
         "title": "ci: add central AppSec gate",
         "head": branch,
@@ -257,7 +298,7 @@ def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: st
     if s == 201:
         return f"opened PR {pr['html_url']}"
     if s == 422:
-        return "caller PR already open"
+        return "caller PR already open (signed commit in place)"
     return f"FAILED to open PR ({s}): {pr}"
 
 
