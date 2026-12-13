@@ -60,7 +60,7 @@ New repos created from `repository-template` already include the caller.
 ## Setup
 
 Create a fine-grained PAT for the governed repos with Administration (read/write), Contents (read/write),
-Pull requests (read/write) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
+Pull requests (read/write), Workflows (read/write, needed to add the caller under `.github/workflows`) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
 repository secret.
 
 ## Moving to a GitHub organization later

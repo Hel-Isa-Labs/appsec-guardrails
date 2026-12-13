@@ -9,7 +9,7 @@ Usage:
   (with --apply, tiers that set `enable_codeql: true` also get CodeQL default setup turned on)
 
 Needs GH_TOKEN: a fine-grained PAT scoped to the governed repos with
-Administration (read/write), Contents (read/write), Pull requests (read/write),
+Administration (read/write), Contents (read/write), Pull requests (read/write), Workflows (read/write),
 Code scanning alerts (read). Check mode only needs the read permissions.
 
 Guardrails built in (lessons from earlier breakage):

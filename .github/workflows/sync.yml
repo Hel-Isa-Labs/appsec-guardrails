@@ -1,6 +1,6 @@
 # Nightly drift check + manual apply. Needs secret GUARDRAILS_TOKEN:
 # fine-grained PAT, repository access = all governed repos, permissions:
-#   Administration: read/write, Contents: read/write, Pull requests: read/write,
+#   Administration: read/write, Contents: read/write, Pull requests: read/write, Workflows: read/write,
 #   Code scanning alerts: read/write, Metadata: read.
 name: sync
 
