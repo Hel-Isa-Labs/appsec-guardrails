@@ -26,12 +26,12 @@ import argparse
 import base64
 import copy
 import datetime as dt
+import http.client
 import json
 import os
+import ssl
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import yaml
@@ -47,31 +47,55 @@ class GitHub:
         self.token = token
 
     def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, object]:
-        url = path if path.startswith("http") else f"{API}{path}"
-        # Only ever talk to the GitHub API over HTTPS (blocks file:// and other schemes).
-        if urllib.parse.urlsplit(url).scheme != "https" or not url.startswith(API):
-            raise ValueError(f"refusing non-GitHub-API URL: {url}")
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Accept", "application/vnd.github+json")
-        req.add_header("X-GitHub-Api-Version", "2022-11-28")
-        req.add_header("User-Agent", "appsec-guardrails-sync")
+        # http.client.HTTPSConnection can only speak HTTPS to the GitHub API host,
+        # so no caller-supplied value can turn this into a file:// or other-scheme read.
+        api = urllib.parse.urlsplit(API)
+        if api.scheme != "https" or not api.hostname:
+            raise ValueError(f"GITHUB_API_URL must be an https URL, got {API!r}")
+        if path.startswith("http"):
+            target = urllib.parse.urlsplit(path)
+            if target.scheme != "https" or target.netloc != api.netloc:
+                raise ValueError(f"refusing non-GitHub-API URL: {path}")
+            path = target.path + (f"?{target.query}" if target.query else "")
+        else:
+            path = api.path.rstrip("/") + path
+
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "appsec-guardrails-sync",
+        }
         if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
+            headers["Authorization"] = f"Bearer {self.token}"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+
+        conn = self._connect(api.hostname, api.port or 443)
         try:
-            # URL is validated above to be https://<GITHUB_API_URL>/...
-            with urllib.request.urlopen(req, timeout=30) as resp:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                raw = resp.read()
-                return resp.status, (json.loads(raw) if raw else None)
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            try:
-                payload = json.loads(raw) if raw else None
-            except json.JSONDecodeError:
-                payload = raw.decode(errors="replace")
-            return e.code, payload
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+        finally:
+            conn.close()
+        try:
+            payload = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            payload = raw.decode(errors="replace")
+        return resp.status, payload
+
+    @staticmethod
+    def _connect(host: str, port: int) -> http.client.HTTPSConnection:
+        ctx = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE"))
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        if proxy:
+            # CONNECT through the proxy; TLS to the API host starts after the tunnel is up.
+            p = urllib.parse.urlsplit(proxy)
+            conn = http.client.HTTPSConnection(p.hostname, p.port or 3128, timeout=30, context=ctx)
+            conn.set_tunnel(host, port)
+            return conn
+        return http.client.HTTPSConnection(host, port, timeout=30, context=ctx)
 
     def get(self, path: str):
         return self.request("GET", path)
