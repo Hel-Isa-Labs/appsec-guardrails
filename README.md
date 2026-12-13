@@ -39,7 +39,8 @@ mandatory. A nightly job finds and reports drift.
 |---|---|---|
 | PR required (0 approvals, squash only, review threads resolved) | yes | yes |
 | No force-push, no deletion of default branch, no bypass actors | yes | yes |
-| Linear history and signed commits | yes | yes |
+| Linear history | yes | yes |
+| Commits on `main` signed | yes, by construction: squash merges are signed by GitHub | same |
 | `appsec-gate / result` must pass (once the caller is merged) | yes | yes |
 | Repo-specific checks from `extra_checks` in the catalog | per repo | per repo |
 | CodeQL results (no high+ security alerts) | | yes |
