@@ -1,5 +1,6 @@
-# Nightly drift check + manual apply. Needs secret GUARDRAILS_TOKEN:
-# fine-grained PAT, repository access = all governed repos, permissions:
+# Nightly drift check + manual apply. Needs one secret per owner in catalog.yaml `tokens`:
+#   GUARDRAILS_TOKEN (resource owner hel-isa), GUARDRAILS_ORG_TOKEN (resource owner Hel-Isa-Labs).
+# Each is a fine-grained PAT, repository access = all repos of that owner, permissions:
 #   Administration: read/write, Contents: read/write, Pull requests: read/write, Workflows: read/write,
 #   Code scanning alerts: read/write, Metadata: read.
 name: sync
@@ -42,7 +43,9 @@ jobs:
       - name: Run sync
         id: sync
         env:
-          GH_TOKEN: ${{ secrets.GUARDRAILS_TOKEN }}
+          # One fine-grained PAT per resource owner (see catalog.yaml `tokens`).
+          GUARDRAILS_TOKEN: ${{ secrets.GUARDRAILS_TOKEN }}
+          GUARDRAILS_ORG_TOKEN: ${{ secrets.GUARDRAILS_ORG_TOKEN }}
           MODE: ${{ inputs.mode || 'check' }}
           REPO: ${{ inputs.repo }}
         run: |
