@@ -23,6 +23,11 @@ for repo, cfg in (catalog.get("repos") or {}).items():
     tier = (cfg or {}).get("tier", catalog["defaults"]["tier"])
     if tier not in catalog["tiers"]:
         errors.append(f"{repo}: unknown tier {tier}")
+    extra = (cfg or {}).get("extra_checks", [])
+    if not isinstance(extra, list) or not all(isinstance(c, str) and c for c in extra):
+        errors.append(f"{repo}: extra_checks must be a list of check-run names")
+    if GATE_CHECK in extra:
+        errors.append(f"{repo}: '{GATE_CHECK}' is added automatically; remove it from extra_checks")
     if repo in (catalog.get("excluded") or {}):
         errors.append(f"{repo}: both governed and excluded")
 

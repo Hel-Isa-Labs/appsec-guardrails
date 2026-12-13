@@ -99,6 +99,8 @@ def render(ruleset: dict, facts: dict) -> tuple[dict, list[str]]:
             if not facts["caller"]:
                 checks = [c for c in checks if c["context"] != GATE_CHECK]
                 notes.append(f"not requiring `{GATE_CHECK}`: caller workflow missing")
+            # Repo-specific CI from catalog.yaml (exact check-run names on the default branch).
+            checks = checks + [{"context": c} for c in facts.get("extra_checks", [])]
             if not checks:
                 continue
             rule["parameters"]["required_status_checks"] = checks
@@ -129,8 +131,14 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
         )
         code_scanning = status == 200 and isinstance(analyses, list) and len(analyses) > 0
 
+    disabled = []
+    status, wf = gh.get(f"/repos/{owner}/{repo}/actions/workflows?per_page=100")
+    if status == 200 and isinstance(wf, dict):
+        disabled = [w["name"] for w in wf.get("workflows", []) if w.get("state", "active") != "active"]
+
     return {
         "exists": True,
+        "disabled_workflows": disabled,
         "default_branch": default_branch,
         "archived": meta.get("archived", False),
         "caller": caller,
@@ -200,6 +208,15 @@ def apply_ruleset(gh: GitHub, owner: str, repo: str, desired: dict, live: dict |
     return verb
 
 
+def delete_ruleset(gh: GitHub, owner: str, repo: str, live: dict, backup_dir: Path) -> str:
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    (backup_dir / f"{repo}-{live['id']}-{live['name'].replace(' ', '_')}.json").write_text(json.dumps(live, indent=2))
+    s, body = gh.request("DELETE", f"/repos/{owner}/{repo}/rulesets/{live['id']}")
+    if s == 204:
+        return f"deleted superseded ruleset `{live['name']}` (backup saved)"
+    return f"FAILED to delete `{live['name']}` ({s}): {body}"
+
+
 def enable_codeql(gh: GitHub, owner: str, repo: str) -> str:
     """Turn on CodeQL default setup. Takes a few minutes; the code_scanning rule
     is added on the next sync run, once the first analysis exists."""
@@ -252,6 +269,7 @@ def main() -> int:
     ap.add_argument("--add-caller", action="store_true", help="open PRs adding the caller workflow")
     ap.add_argument("--repo", help="only this repo")
     ap.add_argument("--report", help="write markdown report to this file")
+    ap.add_argument("--backup-dir", default="ruleset-backups", help="where deleted rulesets are saved")
     args = ap.parse_args()
 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
@@ -287,7 +305,12 @@ def main() -> int:
             lines += ["- archived, skipped", ""]
             continue
 
+        facts["extra_checks"] = cfg.get("extra_checks", [])
         lines.append(f"- caller workflow: {'yes' if facts['caller'] else 'MISSING'}")
+        if facts["disabled_workflows"]:
+            # A disabled workflow never reports, so any check it provides blocks every PR.
+            drift += 1
+            lines.append(f"- :x: disabled workflows: {', '.join(facts['disabled_workflows'])}")
         lines.append(f"- code scanning configured: {'yes' if facts['code_scanning'] else 'no'}")
         if not facts["caller"]:
             drift += 1
@@ -298,10 +321,15 @@ def main() -> int:
             lines.append(f"- code scanning: {enable_codeql(gh, owner, repo)}")
 
         live = live_rulesets(gh, owner, repo)
+        all_in_sync = True
         for rs_name in catalog["tiers"][tier]["rulesets"]:
             desired, notes = render(load_ruleset(rs_name), facts)
             for n in notes:
                 lines.append(f"- note ({desired['name']}): {n}")
+            if not desired["rules"]:
+                # Nothing applicable yet (e.g. CodeQL not set up); don't create an empty ruleset.
+                lines.append(f"- note: `{desired['name']}` has no applicable rules yet, skipped")
+                continue
             problems = diff_ruleset(desired, live.get(desired["name"]))
             if not problems:
                 lines.append(f"- :white_check_mark: `{desired['name']}` in sync")
@@ -309,11 +337,24 @@ def main() -> int:
             drift += 1
             lines.append(f"- :warning: `{desired['name']}`: {', '.join(problems)}")
             if args.apply:
-                lines.append(f"  - {apply_ruleset(gh, owner, repo, desired, live.get(desired['name']))}")
+                result = apply_ruleset(gh, owner, repo, desired, live.get(desired["name"]))
+                lines.append(f"  - {result}")
+                if result.startswith("FAILED"):
+                    all_in_sync = False
+            else:
+                all_in_sync = False
 
         managed = {load_ruleset(n)["name"] for n in catalog["tiers"][tier]["rulesets"]}
+        replaces = set(cfg.get("replaces", catalog["defaults"].get("replaces", [])))
         for other in sorted(live.keys() - managed):
-            lines.append(f"- info: unmanaged ruleset `{other}` exists (review and fold into catalog or delete)")
+            if other in replaces:
+                if args.apply and all_in_sync:
+                    lines.append(f"- {delete_ruleset(gh, owner, repo, live[other], Path(args.backup_dir))}")
+                else:
+                    drift += 1
+                    lines.append(f"- :warning: superseded ruleset `{other}` still present (removed on apply once catalog rulesets are live)")
+            else:
+                lines.append(f"- info: unmanaged ruleset `{other}` exists (review and fold into catalog or delete)")
         lines.append("")
 
     failed = sum(1 for l in lines if "FAILED" in l)

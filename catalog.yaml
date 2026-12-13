@@ -5,6 +5,9 @@ owner: hel-isa
 defaults:
   tier: baseline
   caller_path: .github/workflows/appsec.yml
+  # Hand-made rulesets this catalog supersedes. With --apply, sync deletes them
+  # once the catalog rulesets are live and in sync (backed up in the report first).
+  replaces: [main-standard]
 
 tiers:
   baseline:
@@ -14,28 +17,48 @@ tiers:
     enable_codeql: true   # turn on CodeQL default setup so the code_scanning rule can be satisfied
 
 repos:
+  # extra_checks: repo-specific CI that must also pass (exact check-run names on main).
   # Flagships: strongest controls, shown on the profile
-  security-gate:            { tier: flagship, stack: [python] }
-  appsec-contextual-triage: { tier: flagship, stack: [python] }
-  appsec-lens-aws:          { tier: flagship, stack: [python] }
-  docuscope-ai:             { tier: flagship, stack: [python] }
+  security-gate:
+    tier: flagship
+    stack: [python]
+    extra_checks: ["Security Gate / Validate Gate Configuration", "Security Gate / SAST Scan", "Security Gate / Secrets Detection"]
+  appsec-contextual-triage:
+    tier: flagship
+    stack: [python]
+    extra_checks: ["Analyze (python)", "triage-phase1"]
+  appsec-lens-aws:
+    tier: flagship
+    stack: [python]
+    extra_checks: ["CodeQL Analysis (python)"]
+  docuscope-ai:
+    tier: flagship
+    stack: [python]
+    extra_checks: ["Analyze (python)", "Bandit Security Scan", "test (3.12)"]
 
   # Baseline
-  secure-devsecops-ci-cd-pipeline: { stack: [python, iac] }
-  appsec-metrics-sast:      { stack: [python] }
-  vulnscope-ai:             { stack: [python] }
-  resume-tailer-agent:      { stack: [python] }
-  straightline:             { stack: [python] }
-  repository-template:      { stack: [python] }
-  vuln-dashboard:           { stack: [] }
+  secure-devsecops-ci-cd-pipeline:
+    stack: [python, iac]
+    extra_checks: ["CodeQL (SAST)", "Checkov (IaC)"]
+  resume-tailer-agent:
+    stack: [python]
+    extra_checks: ["CodeQL Analysis (python)", "Bandit Security Scan", "Secret scanning (gitleaks)"]
+  straightline:
+    stack: [python]
+    extra_checks: ["CodeQL (Python, Actions)", "Secret scan (full history)", "SCA scan and SBOM"]
+  appsec-metrics-sast:        { stack: [python] }
+  repository-template:        { stack: [python] }
+  portfolio:                  { stack: [node] }
+  vuln-dashboard:             { stack: [] }
   bug-bounty-triage-playbook: { stack: [docs] }
-  hel-isa:                  { stack: [docs] }
-  hel-isa.github.io:        { stack: [ruby] }
-  appsec-guardrails:        { stack: [actions], caller_path: .github/workflows/ci.yml }  # dogfoods gate.yml locally
+  hel-isa:                    { stack: [docs] }
+  hel-isa.github.io:          { stack: [ruby] }
+  appsec-guardrails:          { stack: [actions], caller_path: .github/workflows/ci.yml }  # dogfoods gate.yml locally
 
 # Not governed (listed so the gap is visible, not forgotten)
 excluded:
   personal-workbench: private notes repo, no CI by design
+  vulnscope-ai: archived (read-only)
 
 # Risk acceptances. sync.py fails (and reports) once an exception expires.
 # - repo: example
