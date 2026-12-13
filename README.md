@@ -22,7 +22,8 @@ mandatory. A nightly job finds and reports drift.
 1. **One required check name: `appsec-gate / result`.** Scanners can be added or renamed without touching
    any ruleset. Previously, rulesets required job names that had changed, and PRs waited forever.
    `validate.py` rejects any other required check.
-2. **No impossible rules.** `sync.py` only requires the gate once the caller exists on the default branch,
+2. **No impossible rules.** `sync.py` only requires the gate once the caller exists on the default branch
+   and the gate is passing there (so existing findings never block unrelated PRs),
    and only adds the CodeQL code scanning rule once code scanning is configured (flagship repos get
    CodeQL default setup turned on first). Previously, a repo required CodeQL results with no CodeQL.
 3. **Merge without self-approval or bypass.** GitHub never lets an author approve their own PR, so for a
