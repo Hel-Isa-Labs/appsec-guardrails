@@ -26,14 +26,13 @@ import argparse
 import base64
 import copy
 import datetime as dt
-import http.client
 import json
 import os
-import ssl
 import sys
 import urllib.parse
 from pathlib import Path
 
+import requests
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,20 +44,17 @@ CALLER_SRC = ROOT / "caller" / "appsec.yml"
 class GitHub:
     def __init__(self, token: str):
         self.token = token
+        self.session = requests.Session()  # honours HTTPS_PROXY and REQUESTS_CA_BUNDLE
 
     def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, object]:
-        # http.client.HTTPSConnection can only speak HTTPS to the GitHub API host,
-        # so no caller-supplied value can turn this into a file:// or other-scheme read.
+        # Only ever talk to the configured GitHub API over HTTPS.
         api = urllib.parse.urlsplit(API)
         if api.scheme != "https" or not api.hostname:
             raise ValueError(f"GITHUB_API_URL must be an https URL, got {API!r}")
-        if path.startswith("http"):
-            target = urllib.parse.urlsplit(path)
-            if target.scheme != "https" or target.netloc != api.netloc:
-                raise ValueError(f"refusing non-GitHub-API URL: {path}")
-            path = target.path + (f"?{target.query}" if target.query else "")
-        else:
-            path = api.path.rstrip("/") + path
+        url = path if path.startswith("http") else f"{API.rstrip('/')}{path}"
+        target = urllib.parse.urlsplit(url)
+        if target.scheme != "https" or target.netloc != api.netloc:
+            raise ValueError(f"refusing non-GitHub-API URL: {url}")
 
         headers = {
             "Accept": "application/vnd.github+json",
@@ -67,35 +63,12 @@ class GitHub:
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode()
-            headers["Content-Type"] = "application/json"
-
-        conn = self._connect(api.hostname, api.port or 443)
+        resp = self.session.request(method, url, json=body, headers=headers, timeout=30)
         try:
-            conn.request(method, path, body=data, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-        finally:
-            conn.close()
-        try:
-            payload = json.loads(raw) if raw else None
-        except json.JSONDecodeError:
-            payload = raw.decode(errors="replace")
-        return resp.status, payload
-
-    @staticmethod
-    def _connect(host: str, port: int) -> http.client.HTTPSConnection:
-        ctx = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE"))
-        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-        if proxy:
-            # CONNECT through the proxy; TLS to the API host starts after the tunnel is up.
-            p = urllib.parse.urlsplit(proxy)
-            conn = http.client.HTTPSConnection(p.hostname, p.port or 3128, timeout=30, context=ctx)
-            conn.set_tunnel(host, port)
-            return conn
-        return http.client.HTTPSConnection(host, port, timeout=30, context=ctx)
+            payload = resp.json() if resp.content else None
+        except ValueError:
+            payload = resp.text
+        return resp.status_code, payload
 
     def get(self, path: str):
         return self.request("GET", path)
