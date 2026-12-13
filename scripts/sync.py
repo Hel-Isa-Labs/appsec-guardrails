@@ -217,6 +217,41 @@ def delete_ruleset(gh: GitHub, owner: str, repo: str, live: dict, backup_dir: Pa
     return f"FAILED to delete `{live['name']}` ({s}): {body}"
 
 
+SA_KEYS = {"secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates",
+           "secret_scanning_validity_checks", "secret_scanning_non_provider_patterns"}
+
+
+def security_state(gh: GitHub, owner: str, repo: str) -> dict[str, str]:
+    """Current status of each security feature: 'enabled', 'disabled' or 'unknown'."""
+    state: dict[str, str] = {}
+    s, meta = gh.get(f"/repos/{owner}/{repo}")
+    sa = (meta or {}).get("security_and_analysis") or {} if s == 200 else {}
+    for key in SA_KEYS:
+        state[key] = (sa.get(key) or {}).get("status", "unknown")
+    s, _ = gh.get(f"/repos/{owner}/{repo}/vulnerability-alerts")
+    state["vulnerability_alerts"] = {204: "enabled", 404: "disabled"}.get(s, "unknown")
+    s, body = gh.get(f"/repos/{owner}/{repo}/private-vulnerability-reporting")
+    state["private_vulnerability_reporting"] = (
+        ("enabled" if body.get("enabled") else "disabled") if s == 200 and isinstance(body, dict) else "unknown")
+    return state
+
+
+def set_security(gh: GitHub, owner: str, repo: str, key: str, value: str) -> str:
+    on = value == "enabled"
+    if key in SA_KEYS:
+        s, body = gh.request("PATCH", f"/repos/{owner}/{repo}",
+                             {"security_and_analysis": {key: {"status": value}}})
+    elif key == "vulnerability_alerts":
+        s, body = gh.request("PUT" if on else "DELETE", f"/repos/{owner}/{repo}/vulnerability-alerts")
+    elif key == "private_vulnerability_reporting":
+        s, body = gh.request("PUT" if on else "DELETE", f"/repos/{owner}/{repo}/private-vulnerability-reporting")
+    else:
+        return f"FAILED unknown security setting {key}"
+    if s in (200, 204):
+        return f"{key} -> {value}"
+    return f"FAILED {key} ({s}): {body}"
+
+
 def enable_codeql(gh: GitHub, owner: str, repo: str) -> str:
     """Turn on CodeQL default setup. Takes a few minutes; the code_scanning rule
     is added on the next sync run, once the first analysis exists."""
@@ -357,6 +392,25 @@ def main() -> int:
             drift += 1
             if args.add_caller:
                 lines.append(f"- caller: {open_caller_pr(gh, owner, repo, facts['default_branch'], caller_path)}")
+
+        sec = catalog.get("security") or {}
+        if sec:
+            current = security_state(gh, owner, repo)
+            for level in ("required", "best_effort"):
+                for key, want in (sec.get(level) or {}).items():
+                    have = current.get(key, "unknown")
+                    if have == want:
+                        continue
+                    if args.apply:
+                        result = set_security(gh, owner, repo, key, want)
+                        if level == "best_effort" and result.startswith("FAILED"):
+                            result = f"not available here ({result[7:]})"
+                        lines.append(f"- security: {result}")
+                    elif level == "required":
+                        drift += 1
+                        lines.append(f"- :warning: security: `{key}` is {have}, want {want}")
+                    else:
+                        lines.append(f"- info: security: `{key}` is {have} (best effort)")
 
         if args.apply and catalog["tiers"][tier].get("enable_codeql") and not facts["code_scanning"]:
             lines.append(f"- code scanning: {enable_codeql(gh, owner, repo)}")

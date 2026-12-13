@@ -9,6 +9,20 @@ defaults:
   # once the catalog rulesets are live and in sync (backed up in the report first).
   replaces: [main-standard]
 
+# GitHub security features every governed repo must have (all free on public repos).
+# required: drift if off, turned on by --apply. best_effort: turned on if GitHub
+# allows it for the repo's plan, otherwise reported as info only.
+security:
+  required:
+    secret_scanning: enabled
+    secret_scanning_push_protection: enabled
+    dependabot_security_updates: enabled
+    vulnerability_alerts: enabled            # Dependabot alerts
+    private_vulnerability_reporting: enabled
+  best_effort:
+    secret_scanning_validity_checks: enabled
+    secret_scanning_non_provider_patterns: enabled
+
 tiers:
   baseline:
     rulesets: [baseline]
