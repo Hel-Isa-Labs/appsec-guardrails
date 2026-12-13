@@ -99,6 +99,9 @@ def render(ruleset: dict, facts: dict) -> tuple[dict, list[str]]:
             if not facts["caller"]:
                 checks = [c for c in checks if c["context"] != GATE_CHECK]
                 notes.append(f"not requiring `{GATE_CHECK}`: caller workflow missing")
+            elif not facts.get("gate_green"):
+                checks = [c for c in checks if c["context"] != GATE_CHECK]
+                notes.append(f"not requiring `{GATE_CHECK}` yet: it is not passing on the default branch")
             # Repo-specific CI from catalog.yaml (exact check-run names on the default branch).
             checks = checks + [{"context": c} for c in facts.get("extra_checks", [])]
             if not checks:
@@ -136,8 +139,18 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
     if status == 200 and isinstance(wf, dict):
         disabled = [w["name"] for w in wf.get("workflows", []) if w.get("state", "active") != "active"]
 
+    # Only require the gate once it has passed on the default branch. Otherwise
+    # every PR in the repo would be blocked by pre-existing findings.
+    gate_green = False
+    if caller:
+        s2, runs = gh.get(f"/repos/{owner}/{repo}/commits/{default_branch}/check-runs"
+                          f"?check_name={urllib.parse.quote(GATE_CHECK)}&per_page=1")
+        if s2 == 200 and isinstance(runs, dict) and runs.get("check_runs"):
+            gate_green = runs["check_runs"][0].get("conclusion") == "success"
+
     return {
         "exists": True,
+        "gate_green": gate_green,
         "disabled_workflows": disabled,
         "default_branch": default_branch,
         "archived": meta.get("archived", False),
@@ -383,6 +396,9 @@ def main() -> int:
 
         facts["extra_checks"] = cfg.get("extra_checks", [])
         lines.append(f"- caller workflow: {'yes' if facts['caller'] else 'MISSING'}")
+        if facts["caller"] and not facts["gate_green"]:
+            drift += 1
+            lines.append(f"- :x: `{GATE_CHECK}` is not passing on the default branch (fix findings, then it becomes required)")
         if facts["disabled_workflows"]:
             # A disabled workflow never reports, so any check it provides blocks every PR.
             drift += 1
