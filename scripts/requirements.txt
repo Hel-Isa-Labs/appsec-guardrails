@@ -1,2 +1,8 @@
+# Direct dependencies
 PyYAML==6.0.4
 requests==2.34.2
+# Transitive dependencies of requests, pinned so OSV-Scanner and installs see fixed versions
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.0
