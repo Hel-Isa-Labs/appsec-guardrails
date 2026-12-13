@@ -1,1 +1,67 @@
 # appsec-guardrails
+
+One place that defines the security checks every pull request in my repositories must pass.
+It works like a small internal developer platform: the **catalog** says which repos are governed
+and at what tier, **reusable workflows** run the checks, and **rulesets as code** make the checks
+mandatory. A nightly job finds and reports drift.
+
+## How it fits together
+
+| Piece | What it does |
+|---|---|
+| `catalog.yaml` | Every governed repo, its tier (`baseline` or `flagship`), stack, and time-boxed exceptions |
+| `.github/workflows/gate.yml` | Reusable workflow: gitleaks (secrets), Semgrep (SAST, SARIF to code scanning), OSV-Scanner (dependencies), Trivy (IaC). Ends in one aggregator job |
+| `caller/appsec.yml` | The ~15-line file each repo carries as `.github/workflows/appsec.yml` |
+| `rulesets/*.json` | Branch rulesets applied to each repo's default branch |
+| `scripts/sync.py` | Applies rulesets, checks preconditions, opens caller PRs, reports drift |
+| `scripts/validate.py` | Offline checks on catalog and rulesets (runs in CI) |
+| `.github/workflows/sync.yml` | Nightly drift check; manual `apply` mode; opens a `drift` issue |
+
+## Design rules (each one fixes a real failure)
+
+1. **One required check name: `appsec-gate / result`.** Scanners can be added or renamed without touching
+   any ruleset. Previously, rulesets required job names that had changed, and PRs waited forever.
+   `validate.py` rejects any other required check.
+2. **No impossible rules.** `sync.py` only requires the gate once the caller exists on the default branch,
+   and only adds the CodeQL code scanning rule once code scanning is configured (flagship repos get
+   CodeQL default setup turned on first). Previously, a repo required CodeQL results with no CodeQL.
+3. **Merge without self-approval.** GitHub never lets an author approve their own PR, so for a single
+   maintainer the rulesets require a PR and a green gate, with 0 approvals. Admin bypass is allowed
+   only through a PR (`bypass_mode: pull_request`), never by pushing straight to `main`.
+4. **Versioned rollout.** Repos pin `gate.yml@v1`. Changes are dogfooded on this repo's own CI,
+   then the `v1` tag moves. Breaking changes ship as `v2`.
+5. **Exceptions are data.** Opt-outs live in `catalog.yaml` with reason, owner and an expiry of at most
+   180 days. Expired exceptions show up as drift.
+
+## Tiers
+
+| Control | baseline | flagship |
+|---|---|---|
+| PR required, no force-push, no deletion of default branch | yes | yes |
+| `appsec-gate / result` must pass | yes | yes |
+| Review threads resolved before merge | yes | yes |
+| Linear history | | yes |
+| Signed commits | | yes |
+| CodeQL results (no high+ security alerts) | | yes |
+
+## Onboarding a repo
+
+1. Add it to `catalog.yaml`.
+2. Run **sync** with mode `apply+callers` and the repo name. This opens a PR adding the caller
+   and applies the rulesets (the gate check is required once that PR merges and the next sync runs).
+
+New repos created from `repository-template` already include the caller.
+
+## Setup
+
+Create a fine-grained PAT for the governed repos with Administration (read/write), Contents (read/write),
+Pull requests (read/write) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
+repository secret.
+
+## Moving to a GitHub organization later
+
+On a GitHub Team org, `rulesets/*.json` become organization rulesets targeted by a custom property
+(`tier`), and the gate becomes a **required workflow** in the ruleset, so it runs even if a repo
+deletes its caller. `gate.yml` and the catalog stay the same.
+
+See [docs/controls.md](docs/controls.md) for the control catalog.
