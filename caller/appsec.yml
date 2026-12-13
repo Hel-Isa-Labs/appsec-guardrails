@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   appsec-gate:
-    uses: hel-isa/appsec-guardrails/.github/workflows/gate.yml@v1
+    uses: Hel-Isa-Labs/appsec-guardrails/.github/workflows/gate.yml@v1
     # Per-repo tuning (optional). Opt-outs must also be recorded in catalog.yaml exceptions.
     # with:
     #   iac: false

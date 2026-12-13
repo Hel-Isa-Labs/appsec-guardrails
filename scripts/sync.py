@@ -39,6 +39,8 @@ ROOT = Path(__file__).resolve().parent.parent
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 GATE_CHECK = "appsec-gate / result"
 CALLER_SRC = ROOT / "caller" / "appsec.yml"
+DEFAULT_CALLER_PATH = ".github/workflows/appsec.yml"
+PLATFORM_REPO = "Hel-Isa-Labs/appsec-guardrails"
 
 
 class GitHub:
@@ -119,10 +121,18 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
     if status != 200:
         return {"exists": False}
     default_branch = meta["default_branch"]
-    status, _ = gh.get(
+    status, body = gh.get(
         f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(caller_path)}?ref={default_branch}"
     )
     caller = status == 200
+    # A caller copied from caller/appsec.yml must match it exactly (e.g. after the
+    # platform repo moved owners). Custom caller paths are not compared.
+    caller_current = caller
+    if caller and caller_path == DEFAULT_CALLER_PATH and isinstance(body, dict):
+        try:
+            caller_current = base64.b64decode(body.get("content", "")) == CALLER_SRC.read_bytes()
+        except ValueError:
+            caller_current = False
 
     code_scanning = False
     status, setup = gh.get(f"/repos/{owner}/{repo}/code-scanning/default-setup")
@@ -150,6 +160,7 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
 
     return {
         "exists": True,
+        "caller_current": caller_current,
         "gate_green": gate_green,
         "disabled_workflows": disabled,
         "default_branch": default_branch,
@@ -317,8 +328,13 @@ def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: st
     if s == 200:
         verified = tip["commit"].get("verification", {}).get("verified", False)
         parents = [p["sha"] for p in tip.get("parents", [])]
+        same = False
         if verified and parents == [base_sha]:
-            head_oid = None  # already has a signed caller commit on the current base
+            s2, f = gh.get(f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(caller_path)}"
+                           f"?ref={urllib.parse.quote(branch, safe='')}")
+            same = s2 == 200 and base64.b64decode(f.get("content", "")) == CALLER_SRC.read_bytes()
+        if same:
+            head_oid = None  # already has the current, signed caller on the current base
         else:
             s, body = gh.request("PATCH", f"/repos/{owner}/{repo}/git/refs/heads/{branch}",
                                  {"sha": base_sha, "force": True})
@@ -339,13 +355,13 @@ def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: st
             return f"FAILED to commit caller ({detail})"
 
     s, pr = gh.request("POST", f"/repos/{owner}/{repo}/pulls", {
-        "title": "ci: add central AppSec gate",
+        "title": "ci: add or update central AppSec gate caller",
         "head": branch,
         "base": base,
         "body": (
-            "Adds the caller for the central AppSec gate from "
-            f"[{owner}/appsec-guardrails](https://github.com/{owner}/appsec-guardrails).\n\n"
-            f"Once merged, rulesets will require the `{GATE_CHECK}` check on PRs."
+            "Adds or updates the caller for the central AppSec gate from "
+            f"[{PLATFORM_REPO}](https://github.com/{PLATFORM_REPO}), generated from its `caller/appsec.yml`.\n\n"
+            f"Once merged and green on the default branch, rulesets require the `{GATE_CHECK}` check on PRs."
         ),
     })
     if s == 201:
@@ -366,10 +382,17 @@ def main() -> int:
     ap.add_argument("--backup-dir", default="ruleset-backups", help="where deleted rulesets are saved")
     args = ap.parse_args()
 
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
-    gh = GitHub(token)
     catalog = load_catalog()
-    owner = catalog["owner"]
+    default_owner = catalog["owner"]
+    fallback = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
+    clients: dict[str, GitHub] = {}
+
+    def client_for(owner: str) -> GitHub:
+        if owner not in clients:
+            env = (catalog.get("tokens") or {}).get(owner, "")
+            clients[owner] = GitHub(os.environ.get(env, "") or fallback)
+        return clients[owner]
+
     caller_path = catalog["defaults"]["caller_path"]
     today = dt.date.today()
 
@@ -389,8 +412,11 @@ def main() -> int:
             continue
         cfg = cfg or {}
         tier = cfg.get("tier", catalog["defaults"]["tier"])
-        facts = repo_facts(gh, owner, repo, cfg.get("caller_path", caller_path))
-        lines.append(f"## {repo} ({tier})")
+        owner = cfg.get("owner", default_owner)
+        gh = client_for(owner)
+        repo_caller_path = cfg.get("caller_path", caller_path)
+        facts = repo_facts(gh, owner, repo, repo_caller_path)
+        lines.append(f"## {owner}/{repo} ({tier})")
         if not facts["exists"]:
             drift += 1
             lines += ["- :x: repo not found or token has no access", ""]
@@ -409,7 +435,9 @@ def main() -> int:
             drift += 1
             lines.append(f"- :x: disabled workflows: {', '.join(facts['disabled_workflows'])}")
         lines.append(f"- code scanning configured: {'yes' if facts['code_scanning'] else 'no'}")
-        if not facts["caller"]:
+        if facts["caller"] and not facts["caller_current"]:
+            lines.append("- :warning: caller workflow is outdated (differs from caller/appsec.yml)")
+        if not facts["caller"] or not facts["caller_current"]:
             drift += 1
             if args.add_caller:
                 lines.append(f"- caller: {open_caller_pr(gh, owner, repo, facts['default_branch'], caller_path)}")

@@ -31,6 +31,12 @@ for repo, cfg in (catalog.get("repos") or {}).items():
     if repo in (catalog.get("excluded") or {}):
         errors.append(f"{repo}: both governed and excluded")
 
+tokens = catalog.get("tokens") or {}
+for repo, cfg in (catalog.get("repos") or {}).items():
+    owner = (cfg or {}).get("owner", catalog["owner"])
+    if tokens and owner not in tokens:
+        errors.append(f"{repo}: owner {owner} has no entry in `tokens`")
+
 names = set()
 for stem, rs in rulesets.items():
     if rs["name"] in names:

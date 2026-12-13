@@ -1,6 +1,14 @@
 # Single source of truth: which repos are governed and at what tier.
 # sync.py renders rulesets/<tier>.json onto each repo and reports drift.
+# Default owner of governed repos; a repo can override with `owner:`.
 owner: hel-isa
+# Where this platform lives (used in caller PR descriptions).
+platform_repo: Hel-Isa-Labs/appsec-guardrails
+# Fine-grained PATs have a single resource owner, so each owner gets its own
+# token. Values are environment variable names (set from repo secrets in sync.yml).
+tokens:
+  hel-isa: GUARDRAILS_TOKEN
+  Hel-Isa-Labs: GUARDRAILS_ORG_TOKEN
 # GitHub plan of the owner. On "free", private repos can't use rulesets,
 # secret scanning or private vulnerability reporting; sync skips those there
 # (reported as info) instead of failing.
@@ -71,7 +79,7 @@ repos:
   bug-bounty-triage-playbook: { stack: [docs] }
   hel-isa:                    { stack: [docs] }
   hel-isa.github.io:          { stack: [ruby] }
-  appsec-guardrails:          { stack: [actions], caller_path: .github/workflows/ci.yml }  # dogfoods gate.yml locally
+  appsec-guardrails:          { owner: Hel-Isa-Labs, stack: [actions], caller_path: .github/workflows/ci.yml }  # dogfoods gate.yml locally
 
 # Not governed (listed so the gap is visible, not forgotten)
 excluded:

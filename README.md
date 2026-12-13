@@ -72,13 +72,20 @@ New repos created from `repository-template` already include the caller.
 
 ## Setup
 
-Create a fine-grained PAT for the governed repos with Administration (read/write), Contents (read/write),
-Pull requests (read/write), Workflows (read/write, needed to add the caller under `.github/workflows`) and Code scanning alerts (read/write), and save it as the `GUARDRAILS_TOKEN`
-repository secret.
+Fine-grained PATs have one resource owner, so sync uses one token per owner (`tokens` in `catalog.yaml`):
 
-## Moving to a GitHub organization later
+| Secret | Resource owner |
+|---|---|
+| `GUARDRAILS_TOKEN` | `hel-isa` (personal showcase repos) |
+| `GUARDRAILS_ORG_TOKEN` | `Hel-Isa-Labs` (this platform and private repos) |
 
-On a GitHub Team org, `rulesets/*.json` become organization rulesets targeted by a custom property
+Each needs repository access to all of that owner's governed repos, with Administration, Contents,
+Pull requests, Workflows and Code scanning alerts set to read/write.
+
+## Organization (Hel-Isa-Labs, Team plan)
+
+This platform lives in the `Hel-Isa-Labs` org. Public showcase repos stay on the personal account and
+get per-repo rulesets from sync. For org repos, `rulesets/*.json` can become organization rulesets targeted by a custom property
 (`tier`), and the gate becomes a **required workflow** in the ruleset, so it runs even if a repo
 deletes its caller. `gate.yml` and the catalog stay the same.
 
