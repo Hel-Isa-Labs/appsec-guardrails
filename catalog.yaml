@@ -1,6 +1,10 @@
 # Single source of truth: which repos are governed and at what tier.
 # sync.py renders rulesets/<tier>.json onto each repo and reports drift.
 owner: hel-isa
+# GitHub plan of the owner. On "free", private repos can't use rulesets,
+# secret scanning or private vulnerability reporting; sync skips those there
+# (reported as info) instead of failing.
+plan: free
 
 defaults:
   tier: baseline

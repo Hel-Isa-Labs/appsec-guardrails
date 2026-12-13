@@ -154,6 +154,7 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
         "disabled_workflows": disabled,
         "default_branch": default_branch,
         "archived": meta.get("archived", False),
+        "private": meta.get("private", False),
         "caller": caller,
         "code_scanning": code_scanning,
     }
@@ -229,6 +230,10 @@ def delete_ruleset(gh: GitHub, owner: str, repo: str, live: dict, backup_dir: Pa
         return f"deleted superseded ruleset `{live['name']}` (backup saved)"
     return f"FAILED to delete `{live['name']}` ({s}): {body}"
 
+
+# Features GitHub only offers on public repos for Free-plan accounts.
+PUBLIC_ONLY_FREE = {"secret_scanning", "secret_scanning_push_protection", "secret_scanning_validity_checks",
+                    "secret_scanning_non_provider_patterns", "private_vulnerability_reporting"}
 
 SA_KEYS = {"secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates",
            "secret_scanning_validity_checks", "secret_scanning_non_provider_patterns"}
@@ -409,11 +414,17 @@ def main() -> int:
             if args.add_caller:
                 lines.append(f"- caller: {open_caller_pr(gh, owner, repo, facts['default_branch'], caller_path)}")
 
+        free_private = facts["private"] and catalog.get("plan", "free") == "free"
+        if free_private:
+            lines.append("- info: private repo on the Free plan: rulesets, secret scanning and "
+                         "private vulnerability reporting are unavailable here, skipped")
         sec = catalog.get("security") or {}
         if sec:
             current = security_state(gh, owner, repo)
             for level in ("required", "best_effort"):
                 for key, want in (sec.get(level) or {}).items():
+                    if free_private and key in PUBLIC_ONLY_FREE:
+                        continue
                     have = current.get(key, "unknown")
                     if have == want:
                         continue
@@ -430,6 +441,10 @@ def main() -> int:
 
         if args.apply and catalog["tiers"][tier].get("enable_codeql") and not facts["code_scanning"]:
             lines.append(f"- code scanning: {enable_codeql(gh, owner, repo)}")
+
+        if free_private:
+            lines.append("")
+            continue
 
         live = live_rulesets(gh, owner, repo)
         all_in_sync = True
