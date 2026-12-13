@@ -39,10 +39,22 @@ mandatory. A nightly job finds and reports drift.
 |---|---|---|
 | PR required (0 approvals, squash only, review threads resolved) | yes | yes |
 | No force-push, no deletion of default branch, no bypass actors | yes | yes |
-| Linear history and signed commits | yes | yes |
+| Linear history | yes | yes |
+| Commits on `main` signed | yes, by construction: squash merges are signed by GitHub | same |
 | `appsec-gate / result` must pass (once the caller is merged) | yes | yes |
 | Repo-specific checks from `extra_checks` in the catalog | per repo | per repo |
 | CodeQL results (no high+ security alerts) | | yes |
+
+Every governed repo also gets these GitHub security features, declared under `security:` in the catalog.
+All of them are free on public repos:
+
+| Feature | Level |
+|---|---|
+| Secret scanning + push protection | required |
+| Dependabot alerts + security updates | required |
+| Private vulnerability reporting | required |
+| Secret scanning validity checks, non-provider patterns | best effort (on if the plan allows) |
+| CodeQL default setup | flagship tier, when no CodeQL analysis exists yet |
 
 `sync.py` replaces the hand-made `main-standard` rulesets (listed under `replaces` in the catalog)
 once the catalog rulesets are live, and uploads a JSON backup of anything it deletes as a workflow artifact.

@@ -45,6 +45,14 @@ for stem, rs in rulesets.items():
         if rule["type"] == "code_scanning" and rule.get("x-requires") != "code_scanning_configured":
             errors.append(f"{stem}: code_scanning rule must carry x-requires: code_scanning_configured")
 
+sec = catalog.get("security") or {}
+for level, items in sec.items():
+    if level not in ("required", "best_effort"):
+        errors.append(f"security: unknown level {level}")
+    for key, val in (items or {}).items():
+        if val not in ("enabled", "disabled"):
+            errors.append(f"security.{level}.{key}: must be enabled or disabled")
+
 today = dt.date.today()
 for exc in catalog.get("exceptions") or []:
     for key in ("repo", "control", "reason", "owner", "expires"):
