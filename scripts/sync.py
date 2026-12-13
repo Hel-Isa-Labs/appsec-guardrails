@@ -29,11 +29,10 @@ import datetime as dt
 import json
 import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
+import requests
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,33 +44,31 @@ CALLER_SRC = ROOT / "caller" / "appsec.yml"
 class GitHub:
     def __init__(self, token: str):
         self.token = token
+        self.session = requests.Session()  # honours HTTPS_PROXY and REQUESTS_CA_BUNDLE
 
     def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, object]:
-        url = path if path.startswith("http") else f"{API}{path}"
-        # Only ever talk to the GitHub API over HTTPS (blocks file:// and other schemes).
-        if urllib.parse.urlsplit(url).scheme != "https" or not url.startswith(API):
+        # Only ever talk to the configured GitHub API over HTTPS.
+        api = urllib.parse.urlsplit(API)
+        if api.scheme != "https" or not api.hostname:
+            raise ValueError(f"GITHUB_API_URL must be an https URL, got {API!r}")
+        url = path if path.startswith("http") else f"{API.rstrip('/')}{path}"
+        target = urllib.parse.urlsplit(url)
+        if target.scheme != "https" or target.netloc != api.netloc:
             raise ValueError(f"refusing non-GitHub-API URL: {url}")
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Accept", "application/vnd.github+json")
-        req.add_header("X-GitHub-Api-Version", "2022-11-28")
-        req.add_header("User-Agent", "appsec-guardrails-sync")
+
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "appsec-guardrails-sync",
+        }
         if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
+            headers["Authorization"] = f"Bearer {self.token}"
+        resp = self.session.request(method, url, json=body, headers=headers, timeout=30)
         try:
-            # URL is validated above to be https://<GITHUB_API_URL>/...
-            with urllib.request.urlopen(req, timeout=30) as resp:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                raw = resp.read()
-                return resp.status, (json.loads(raw) if raw else None)
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            try:
-                payload = json.loads(raw) if raw else None
-            except json.JSONDecodeError:
-                payload = raw.decode(errors="replace")
-            return e.code, payload
+            payload = resp.json() if resp.content else None
+        except ValueError:
+            payload = resp.text
+        return resp.status_code, payload
 
     def get(self, path: str):
         return self.request("GET", path)
