@@ -1,0 +1,46 @@
+# Single source of truth: which repos are governed and at what tier.
+# sync.py renders rulesets/<tier>.json onto each repo and reports drift.
+owner: hel-isa
+
+defaults:
+  tier: baseline
+  caller_path: .github/workflows/appsec.yml
+
+tiers:
+  baseline:
+    rulesets: [baseline]
+  flagship:
+    rulesets: [baseline, flagship]
+    enable_codeql: true   # turn on CodeQL default setup so the code_scanning rule can be satisfied
+
+repos:
+  # Flagships: strongest controls, shown on the profile
+  security-gate:            { tier: flagship, stack: [python] }
+  appsec-contextual-triage: { tier: flagship, stack: [python] }
+  appsec-lens-aws:          { tier: flagship, stack: [python] }
+  docuscope-ai:             { tier: flagship, stack: [python] }
+
+  # Baseline
+  secure-devsecops-ci-cd-pipeline: { stack: [python, iac] }
+  appsec-metrics-sast:      { stack: [python] }
+  vulnscope-ai:             { stack: [python] }
+  resume-tailer-agent:      { stack: [python] }
+  straightline:             { stack: [python] }
+  repository-template:      { stack: [python] }
+  vuln-dashboard:           { stack: [] }
+  bug-bounty-triage-playbook: { stack: [docs] }
+  hel-isa:                  { stack: [docs] }
+  hel-isa.github.io:        { stack: [ruby] }
+  appsec-guardrails:        { stack: [actions] }
+
+# Not governed (listed so the gap is visible, not forgotten)
+excluded:
+  personal-workbench: private notes repo, no CI by design
+
+# Risk acceptances. sync.py fails (and reports) once an exception expires.
+# - repo: example
+#   control: dependencies
+#   reason: "weasyprint < 70 has no fixed release yet"
+#   owner: hel-isa
+#   expires: 2027-03-31
+exceptions: []

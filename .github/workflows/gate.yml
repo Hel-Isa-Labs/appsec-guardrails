@@ -1,0 +1,156 @@
+# Reusable AppSec gate. Every repo calls this through caller/appsec.yml.
+#
+# Required check name in rulesets is ALWAYS:  "appsec-gate / result"
+#   ("appsec-gate" = the caller's job id, "result" = the aggregator job below)
+# Add, remove or rename scanner jobs freely: rulesets never need to change.
+name: appsec-gate
+
+on:
+  workflow_call:
+    inputs:
+      secrets-scan:
+        description: Run gitleaks secret scanning
+        type: boolean
+        default: true
+      sast:
+        description: Run Semgrep SAST
+        type: boolean
+        default: true
+      semgrep-config:
+        description: Semgrep rule packs (space separated)
+        type: string
+        default: "p/default"
+      dependencies:
+        description: Run OSV-Scanner on lockfiles/manifests
+        type: boolean
+        default: true
+      iac:
+        description: Run Trivy misconfiguration scan (Dockerfile, Terraform, Kubernetes, Helm)
+        type: boolean
+        default: true
+      fail-on:
+        description: Lowest Trivy severity that fails the gate
+        type: string
+        default: "HIGH,CRITICAL"
+
+permissions:
+  contents: read
+
+env:
+  # Scanner images, pinned to versions. Bumped centrally by Dependabot/PR in appsec-guardrails.
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+  SEMGREP_IMAGE: semgrep/semgrep:1.189.0
+  OSV_IMAGE: ghcr.io/google/osv-scanner:v2.7.1
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    if: inputs.secrets-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commits for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BASE_SHA}" ]; then
+            LOG_OPTS="${BASE_SHA}..${HEAD_SHA}"   # PR: only the new commits
+          else
+            LOG_OPTS="-n 50"                       # push: recent history
+          fi
+          docker run --rm -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" \
+            git /repo --log-opts="$LOG_OPTS" --redact --no-banner --exit-code 1
+
+  sast:
+    name: sast (semgrep)
+    if: inputs.sast
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep scan
+        env:
+          SEMGREP_RULES: ${{ inputs.semgrep-config }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src -e SEMGREP_RULES "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off --error \
+              --sarif-output=semgrep.sarif --text
+      - name: Upload SARIF to code scanning
+        if: always() && hashFiles('semgrep.sarif') != '' && !github.event.pull_request.head.repo.fork
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  dependencies:
+    name: dependencies (osv-scanner)
+    if: inputs.dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OSV-Scanner
+        run: |
+          set -euo pipefail
+          set +e
+          docker run --rm -v "$PWD:/src" -w /src "$OSV_IMAGE" scan source --recursive /src
+          rc=$?
+          set -e
+          # 0 = clean, 1 = vulnerabilities found, 128 = no manifests found (not a failure)
+          if [ "$rc" -eq 128 ]; then echo "No dependency manifests found, skipping."; exit 0; fi
+          exit "$rc"
+
+  iac:
+    name: iac (trivy config)
+    if: inputs.iac
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy misconfiguration scan
+        env:
+          SEVERITY: ${{ inputs.fail-on }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            config --severity "$SEVERITY" --exit-code 1 /src
+
+  # The single stable check that rulesets require: "appsec-gate / result".
+  # Fails if any enabled scanner failed or was cancelled; skipped scanners are fine.
+  result:
+    name: result
+    if: always()
+    needs: [secrets, sast, dependencies, iac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Evaluate scanner results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee -a "$GITHUB_STEP_SUMMARY"
+          bad=$(echo "$RESULTS" | jq '[.[] | select(.result == "failure" or .result == "cancelled")] | length')
+          if [ "$bad" -gt 0 ]; then
+            echo "::error::AppSec gate failed: $bad scanner(s) did not pass"
+            exit 1
+          fi
+          echo "AppSec gate passed."

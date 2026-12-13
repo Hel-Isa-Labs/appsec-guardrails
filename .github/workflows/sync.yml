@@ -1,0 +1,75 @@
+# Nightly drift check + manual apply. Needs secret GUARDRAILS_TOKEN:
+# fine-grained PAT, repository access = all governed repos, permissions:
+#   Administration: read/write, Contents: read/write, Pull requests: read/write,
+#   Code scanning alerts: read/write, Metadata: read.
+name: sync
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: check = report only, apply = fix rulesets, apply+callers = also open caller PRs
+        type: choice
+        options: [check, apply, apply+callers]
+        default: check
+      repo:
+        description: Limit to one repo (blank = all)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements.txt
+      - name: Run sync
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GUARDRAILS_TOKEN }}
+          MODE: ${{ inputs.mode || 'check' }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          set -uo pipefail
+          args=(--report report.md)
+          case "$MODE" in
+            apply) args+=(--apply) ;;
+            apply+callers) args+=(--apply --add-caller) ;;
+          esac
+          [ -n "$REPO" ] && args+=(--repo "$REPO")
+          python scripts/sync.py "${args[@]}"
+          rc=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: Open or update drift issue
+        if: steps.sync.outputs.rc != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --label drift --state open --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file report.md
+          else
+            gh label create drift --repo "$GITHUB_REPOSITORY" --color d73a4a --force >/dev/null
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Guardrail drift detected" --label drift --body-file report.md
+          fi
+      - name: Fail on drift
+        if: steps.sync.outputs.rc != '0'
+        run: exit 1
