@@ -64,6 +64,13 @@ for exc in catalog.get("exceptions") or []:
     for key in ("repo", "control", "reason", "owner", "expires"):
         if key not in exc:
             errors.append(f"exception {exc}: missing {key}")
+    if exc.get("control") not in ("secrets", "sast", "dependencies", "iac", "*"):
+        errors.append(f"exception {exc.get('repo')}: control must be secrets, sast, dependencies, iac or *")
+    if exc.get("control") == "*" and not (exc.get("rule") or exc.get("path") or exc.get("package")):
+        errors.append(f"exception {exc.get('repo')}: control '*' needs a rule, package or path to narrow it")
+    unknown = set(exc) - {"repo", "control", "rule", "package", "path", "reason", "owner", "expires"}
+    if unknown:
+        errors.append(f"exception {exc.get('repo')}: unknown keys {sorted(unknown)}")
     exp = exc.get("expires")
     if isinstance(exp, str):
         exp = dt.date.fromisoformat(exp)

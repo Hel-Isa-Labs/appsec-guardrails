@@ -1,5 +1,7 @@
-# Copy to .github/workflows/appsec.yml in every repo (sync.py checks it exists).
-# Do not rename the job id "appsec-gate": rulesets require the check "appsec-gate / result".
+# Managed by appsec-guardrails (sync.py opens a PR when this file changes).
+# sync.py pins both "v2" references below to the tag's commit SHA when it writes
+# this file into a repo. Do not rename the job id "appsec-gate": rulesets
+# require the check "appsec-gate / result".
 name: appsec
 
 on:
@@ -8,9 +10,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  security-events: write
+permissions: {}
 
 concurrency:
   group: appsec-${{ github.ref }}
@@ -18,8 +18,34 @@ concurrency:
 
 jobs:
   appsec-gate:
-    uses: Hel-Isa-Labs/appsec-guardrails/.github/workflows/gate.yml@v1
-    # Per-repo tuning (optional). Opt-outs must also be recorded in catalog.yaml exceptions.
-    # with:
-    #   iac: false
-    #   semgrep-config: "p/default p/python"
+    uses: Hel-Isa-Labs/appsec-guardrails/.github/workflows/gate.yml@v2
+    permissions:
+      contents: read
+      security-events: write   # upload Semgrep results to code scanning
+      pull-requests: write     # one summary comment per PR
+    with:
+      platform-ref: v2
+      # Per-repo tuning (optional). Opt-outs must also be recorded in catalog.yaml exceptions.
+      # iac: false
+      # semgrep-config: "p/default p/python"
+      # ai-triage: true          # local-LLM triage notes (adds ~3 min)
+
+  # Dependabot patch/minor updates merge themselves once every required check
+  # (including the gate) passes. Major updates wait for a person.
+  dependabot-automerge:
+    needs: appsec-gate
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Enable auto-merge for patch and minor updates
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr merge --auto --squash "$PR_URL" || echo "::warning::auto-merge not enabled (is 'Allow auto-merge' on for this repo?)"

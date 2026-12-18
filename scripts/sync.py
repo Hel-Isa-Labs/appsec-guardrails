@@ -4,7 +4,8 @@
 Usage:
   python scripts/sync.py                 # check only: report drift, exit 1 if any
   python scripts/sync.py --apply         # create/update rulesets to match the catalog
-  python scripts/sync.py --add-caller    # also open a PR adding the caller workflow where missing
+  python scripts/sync.py --add-caller    # also open a PR adding/updating the caller workflow
+  python scripts/sync.py --pin-actions   # also open a PR pinning every workflow action to a commit SHA
   python scripts/sync.py --repo NAME     # limit to one repo (canary)
   (with --apply, tiers that set `enable_codeql: true` also get CodeQL default setup turned on)
 
@@ -19,6 +20,8 @@ Guardrails built in (lessons from earlier breakage):
   * Rules marked "x-requires": "code_scanning_configured" (e.g. CodeQL results) are
     only applied when code scanning is actually set up in that repo.
   * Expired exceptions in catalog.yaml are reported as findings.
+  * The caller is written with the gate pinned to the commit SHA of GATE_TAG, so
+    repos never run a moving tag (and CodeQL/Semgrep stop flagging it).
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import copy
 import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.parse
 from pathlib import Path
@@ -41,6 +45,10 @@ GATE_CHECK = "appsec-gate / result"
 CALLER_SRC = ROOT / "caller" / "appsec.yml"
 DEFAULT_CALLER_PATH = ".github/workflows/appsec.yml"
 PLATFORM_REPO = "Hel-Isa-Labs/appsec-guardrails"
+GATE_TAG = "v2"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# `uses: owner/repo[/path]@ref  # comment`, as a step or a reusable-workflow call.
+USES_RE = re.compile(r"""^(?P<pre>\s*(?:-\s+)?uses:\s*)(?P<q>['"]?)(?P<target>[^@\s'"#]+)@(?P<ref>[^\s'"#]+)(?P=q)(?P<post>\s*(?:#.*)?)$""")
 
 
 class GitHub:
@@ -77,6 +85,49 @@ class GitHub:
 
 
 # ---------- desired state ----------
+
+def resolve_commit(gh: "GitHub", repo_full: str, ref: str, cache: dict) -> str | None:
+    """Commit SHA for a tag/branch of a (public or accessible) repo, or None."""
+    key = f"{repo_full}@{ref}"
+    if key not in cache:
+        s, body = gh.get(f"/repos/{repo_full}/commits/{urllib.parse.quote(ref, safe='')}")
+        cache[key] = body.get("sha") if s == 200 and isinstance(body, dict) else None
+    return cache[key]
+
+
+def render_caller(gate_sha: str | None) -> bytes:
+    """caller/appsec.yml with the gate (and its scripts) pinned to the GATE_TAG commit."""
+    text = CALLER_SRC.read_text()
+    if gate_sha:
+        text = text.replace(f"gate.yml@{GATE_TAG}\n", f"gate.yml@{gate_sha} # {GATE_TAG}\n")
+        text = text.replace(f"platform-ref: {GATE_TAG}\n", f"platform-ref: {gate_sha} # {GATE_TAG}\n")
+    return text.encode()
+
+
+def pin_workflow(text: str, gh: "GitHub", cache: dict) -> tuple[str, list[str]]:
+    """Rewrite `uses: x@tag` to `uses: x@<sha> # tag`. Returns (new_text, unresolved)."""
+    out, unresolved = [], []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        m = USES_RE.match(body)
+        if not m or m["target"].startswith(("./", "docker://")) or SHA_RE.match(m["ref"]):
+            out.append(line)
+            continue
+        if m["target"].lower().startswith(PLATFORM_REPO.lower() + "/"):
+            out.append(line)  # the caller is managed separately (render_caller)
+            continue
+        parts = m["target"].split("/")
+        repo_full = "/".join(parts[:2])
+        sha = resolve_commit(gh, repo_full, m["ref"], cache)
+        if not sha:
+            unresolved.append(f"{m['target']}@{m['ref']}")
+            out.append(line)
+            continue
+        comment = m["post"].strip()
+        keep = f" {comment}" if comment and comment != f"# {m['ref']}" else ""
+        out.append(f"{m['pre']}{m['q']}{m['target']}@{sha}{m['q']} # {m['ref']}{keep}"
+                   + line[len(body):])
+    return "".join(out), unresolved
 
 def load_catalog() -> dict:
     return yaml.safe_load((ROOT / "catalog.yaml").read_text())
@@ -116,7 +167,7 @@ def render(ruleset: dict, facts: dict) -> tuple[dict, list[str]]:
 
 # ---------- live state ----------
 
-def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
+def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str, caller_bytes: bytes) -> dict:
     status, meta = gh.get(f"/repos/{owner}/{repo}")
     if status != 200:
         return {"exists": False}
@@ -130,7 +181,7 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
     caller_current = caller
     if caller and caller_path == DEFAULT_CALLER_PATH and isinstance(body, dict):
         try:
-            caller_current = base64.b64decode(body.get("content", "")) == CALLER_SRC.read_bytes()
+            caller_current = base64.b64decode(body.get("content", "")) == caller_bytes
         except ValueError:
             caller_current = False
 
@@ -166,6 +217,7 @@ def repo_facts(gh: GitHub, owner: str, repo: str, caller_path: str) -> dict:
         "default_branch": default_branch,
         "archived": meta.get("archived", False),
         "private": meta.get("private", False),
+        "allow_auto_merge": meta.get("allow_auto_merge", False),
         "caller": caller,
         "code_scanning": code_scanning,
     }
@@ -292,12 +344,11 @@ def enable_codeql(gh: GitHub, owner: str, repo: str) -> str:
 
 
 def _signed_commit(gh: GitHub, owner: str, repo: str, branch: str, head_oid: str,
-                   path: str, content: bytes, headline: str) -> tuple[bool, str]:
-    """Commit one file with GraphQL createCommitOnBranch.
+                   files: dict[str, bytes], headline: str) -> tuple[bool, str]:
+    """Commit files with GraphQL createCommitOnBranch.
 
-    GitHub signs commits made this way (they show as Verified), so they satisfy
-    the `required_signatures` rule. REST contents-API commits made with a PAT are
-    unsigned and leave the PR blocked by "Commits must have verified signatures".
+    GitHub signs commits made this way (they show as Verified). REST contents-API
+    commits made with a PAT are unsigned.
     """
     query = """
     mutation($input: CreateCommitOnBranchInput!) {
@@ -307,7 +358,8 @@ def _signed_commit(gh: GitHub, owner: str, repo: str, branch: str, head_oid: str
         "branch": {"repositoryNameWithOwner": f"{owner}/{repo}", "branchName": branch},
         "message": {"headline": headline},
         "expectedHeadOid": head_oid,
-        "fileChanges": {"additions": [{"path": path, "contents": base64.b64encode(content).decode()}]},
+        "fileChanges": {"additions": [{"path": p, "contents": base64.b64encode(c).decode()}
+                                      for p, c in files.items()]},
     }}
     s, body = gh.request("POST", "/graphql", {"query": query, "variables": variables})
     if s != 200 or not isinstance(body, dict) or body.get("errors"):
@@ -315,60 +367,102 @@ def _signed_commit(gh: GitHub, owner: str, repo: str, branch: str, head_oid: str
     return True, body["data"]["createCommitOnBranch"]["commit"]["oid"]
 
 
-def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: str) -> str:
-    branch = "appsec-guardrails/add-caller"
+def _file_at(gh: GitHub, owner: str, repo: str, path: str, ref: str) -> bytes | None:
+    s, f = gh.get(f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(path)}"
+                  f"?ref={urllib.parse.quote(ref, safe='')}")
+    if s != 200 or not isinstance(f, dict):
+        return None
+    return base64.b64decode(f.get("content", ""))
+
+
+def open_bot_pr(gh: GitHub, owner: str, repo: str, base: str, branch: str, files: dict[str, bytes],
+                headline: str, title: str, body: str) -> str:
+    """Put `files` on bot-owned `branch` (one signed commit on top of base) and open a PR."""
     s, ref = gh.get(f"/repos/{owner}/{repo}/git/ref/heads/{base}")
     if s != 200:
         return f"FAILED to read {base} ({s})"
     base_sha = ref["object"]["sha"]
+    qbranch = urllib.parse.quote(branch, safe="")
 
-    # The bot owns this branch. If it exists but its tip is not a verified commit on
-    # top of the current base (e.g. left by an older, unsigned run), reset it.
-    s, tip = gh.get(f"/repos/{owner}/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
+    # The bot owns this branch. Reuse it only if its tip is a verified commit
+    # directly on the current base with exactly these files; otherwise reset it.
+    s, tip = gh.get(f"/repos/{owner}/{repo}/commits/{qbranch}")
     if s == 200:
         verified = tip["commit"].get("verification", {}).get("verified", False)
         parents = [p["sha"] for p in tip.get("parents", [])]
-        same = False
-        if verified and parents == [base_sha]:
-            s2, f = gh.get(f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(caller_path)}"
-                           f"?ref={urllib.parse.quote(branch, safe='')}")
-            same = s2 == 200 and base64.b64decode(f.get("content", "")) == CALLER_SRC.read_bytes()
+        same = verified and parents == [base_sha] and all(
+            _file_at(gh, owner, repo, p, branch) == c for p, c in files.items())
         if same:
-            head_oid = None  # already has the current, signed caller on the current base
+            head_oid = None
         else:
-            s, body = gh.request("PATCH", f"/repos/{owner}/{repo}/git/refs/heads/{branch}",
-                                 {"sha": base_sha, "force": True})
+            s, b = gh.request("PATCH", f"/repos/{owner}/{repo}/git/refs/heads/{branch}",
+                              {"sha": base_sha, "force": True})
             if s != 200:
-                return f"FAILED to reset branch ({s}): {body}"
+                return f"FAILED to reset branch ({s}): {b}"
             head_oid = base_sha
     else:
-        s, body = gh.request("POST", f"/repos/{owner}/{repo}/git/refs",
-                             {"ref": f"refs/heads/{branch}", "sha": base_sha})
+        s, b = gh.request("POST", f"/repos/{owner}/{repo}/git/refs",
+                          {"ref": f"refs/heads/{branch}", "sha": base_sha})
         if s != 201:
-            return f"FAILED to create branch ({s}): {body}"
+            return f"FAILED to create branch ({s}): {b}"
         head_oid = base_sha
 
     if head_oid:
-        ok, detail = _signed_commit(gh, owner, repo, branch, head_oid, caller_path,
-                                    CALLER_SRC.read_bytes(), "ci: add central AppSec gate (appsec-guardrails)")
+        ok, detail = _signed_commit(gh, owner, repo, branch, head_oid, files, headline)
         if not ok:
-            return f"FAILED to commit caller ({detail})"
+            return f"FAILED to commit ({detail})"
 
-    s, pr = gh.request("POST", f"/repos/{owner}/{repo}/pulls", {
-        "title": "ci: add or update central AppSec gate caller",
-        "head": branch,
-        "base": base,
-        "body": (
-            "Adds or updates the caller for the central AppSec gate from "
-            f"[{PLATFORM_REPO}](https://github.com/{PLATFORM_REPO}), generated from its `caller/appsec.yml`.\n\n"
-            f"Once merged and green on the default branch, rulesets require the `{GATE_CHECK}` check on PRs."
-        ),
-    })
+    s, pr = gh.request("POST", f"/repos/{owner}/{repo}/pulls",
+                       {"title": title, "head": branch, "base": base, "body": body})
     if s == 201:
         return f"opened PR {pr['html_url']}"
     if s == 422:
-        return "caller PR already open (signed commit in place)"
+        return "PR already open (signed commit in place)"
     return f"FAILED to open PR ({s}): {pr}"
+
+
+def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: str, caller: bytes) -> str:
+    return open_bot_pr(
+        gh, owner, repo, base, "appsec-guardrails/add-caller", {caller_path: caller},
+        f"ci: add or update central AppSec gate ({GATE_TAG})",
+        f"ci: add or update central AppSec gate caller ({GATE_TAG})",
+        "Adds or updates the caller for the central AppSec gate from "
+        f"[{PLATFORM_REPO}](https://github.com/{PLATFORM_REPO}), generated from its `caller/appsec.yml`, "
+        f"with the gate pinned to the `{GATE_TAG}` commit.\n\n"
+        "Gate v2: only findings a PR introduces can block, one summary comment per PR, and "
+        "Dependabot patch/minor updates merge themselves once checks pass.\n\n"
+        f"Once green on the default branch, rulesets require the `{GATE_CHECK}` check on PRs.")
+
+
+def open_pin_pr(gh: GitHub, owner: str, repo: str, base: str, skip: set[str], cache: dict) -> str:
+    s, items = gh.get(f"/repos/{owner}/{repo}/contents/.github/workflows?ref={urllib.parse.quote(base)}")
+    if s != 200 or not isinstance(items, list):
+        return "no workflows"
+    changed, unresolved = {}, []
+    for it in items:
+        path = it.get("path", "")
+        if path in skip or not path.endswith((".yml", ".yaml")):
+            continue
+        raw = _file_at(gh, owner, repo, path, base)
+        if raw is None:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        new, bad = pin_workflow(text, gh, cache)
+        unresolved += bad
+        if new != text:
+            changed[path] = new.encode()
+    note = f" (could not resolve: {', '.join(sorted(set(unresolved)))})" if unresolved else ""
+    if not changed:
+        return "all actions already pinned" + note
+    return open_bot_pr(
+        gh, owner, repo, base, "appsec-guardrails/pin-actions", changed,
+        "ci: pin GitHub Actions to commit SHAs",
+        "ci: pin GitHub Actions to commit SHAs",
+        "Pins every `uses:` in the workflows to the commit SHA its tag points to today, keeping the "
+        "tag as a comment (`@<sha> # v4`). A tag can be moved to malicious code; a SHA cannot. "
+        "Dependabot keeps these SHAs up to date.\n\n"
+        f"Opened by [{PLATFORM_REPO}](https://github.com/{PLATFORM_REPO}) sync. "
+        "Clears Semgrep `github-actions-mutable-action-tag`.") + note
 
 
 # ---------- main ----------
@@ -376,7 +470,8 @@ def open_caller_pr(gh: GitHub, owner: str, repo: str, base: str, caller_path: st
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="create/update rulesets")
-    ap.add_argument("--add-caller", action="store_true", help="open PRs adding the caller workflow")
+    ap.add_argument("--add-caller", action="store_true", help="open PRs adding/updating the caller workflow")
+    ap.add_argument("--pin-actions", action="store_true", help="open PRs pinning workflow actions to SHAs")
     ap.add_argument("--repo", help="only this repo")
     ap.add_argument("--report", help="write markdown report to this file")
     ap.add_argument("--backup-dir", default="ruleset-backups", help="where deleted rulesets are saved")
@@ -399,6 +494,17 @@ def main() -> int:
     lines = [f"# AppSec guardrails sync report ({today.isoformat()})", ""]
     drift = 0
 
+    ref_cache: dict[str, str | None] = {}
+    platform_owner = PLATFORM_REPO.split("/")[0]
+    gate_sha = resolve_commit(client_for(platform_owner), PLATFORM_REPO, GATE_TAG, ref_cache)
+    if gate_sha:
+        lines.append(f"Gate `{GATE_TAG}` = `{gate_sha[:12]}`; callers are pinned to it.")
+    else:
+        drift += 1
+        lines.append(f"- :x: tag `{GATE_TAG}` not found in {PLATFORM_REPO}; callers would use the moving tag")
+    caller_bytes = render_caller(gate_sha)
+    lines.append("")
+
     for exc in catalog.get("exceptions") or []:
         expires = exc["expires"]
         if isinstance(expires, str):
@@ -415,7 +521,7 @@ def main() -> int:
         owner = cfg.get("owner", default_owner)
         gh = client_for(owner)
         repo_caller_path = cfg.get("caller_path", caller_path)
-        facts = repo_facts(gh, owner, repo, repo_caller_path)
+        facts = repo_facts(gh, owner, repo, repo_caller_path, caller_bytes)
         lines.append(f"## {owner}/{repo} ({tier})")
         if not facts["exists"]:
             drift += 1
@@ -436,11 +542,13 @@ def main() -> int:
             lines.append(f"- :x: disabled workflows: {', '.join(facts['disabled_workflows'])}")
         lines.append(f"- code scanning configured: {'yes' if facts['code_scanning'] else 'no'}")
         if facts["caller"] and not facts["caller_current"]:
-            lines.append("- :warning: caller workflow is outdated (differs from caller/appsec.yml)")
+            lines.append(f"- :warning: caller workflow is outdated (differs from caller/appsec.yml @ {GATE_TAG})")
         if not facts["caller"] or not facts["caller_current"]:
             drift += 1
-            if args.add_caller:
-                lines.append(f"- caller: {open_caller_pr(gh, owner, repo, facts['default_branch'], caller_path)}")
+            if args.add_caller and gate_sha:
+                lines.append(f"- caller: {open_caller_pr(gh, owner, repo, facts['default_branch'], caller_path, caller_bytes)}")
+        if args.pin_actions:
+            lines.append(f"- pin actions: {open_pin_pr(gh, owner, repo, facts['default_branch'], {repo_caller_path}, ref_cache)}")
 
         free_private = facts["private"] and catalog.get("plan", "free") == "free"
         if free_private:
@@ -466,6 +574,15 @@ def main() -> int:
                         lines.append(f"- :warning: security: `{key}` is {have}, want {want}")
                     else:
                         lines.append(f"- info: security: `{key}` is {have} (best effort)")
+
+        # Dependabot patch/minor PRs use auto-merge (see caller/appsec.yml).
+        if not facts["allow_auto_merge"] and not free_private:
+            if args.apply:
+                s_, b_ = gh.request("PATCH", f"/repos/{owner}/{repo}", {"allow_auto_merge": True})
+                lines.append("- auto-merge: enabled" if s_ == 200 else f"- auto-merge: FAILED ({s_}): {b_}")
+            else:
+                drift += 1
+                lines.append("- :warning: `Allow auto-merge` is off (Dependabot auto-merge needs it)")
 
         if args.apply and catalog["tiers"][tier].get("enable_codeql") and not facts["code_scanning"]:
             lines.append(f"- code scanning: {enable_codeql(gh, owner, repo)}")

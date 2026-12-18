@@ -86,10 +86,17 @@ excluded:
   personal-workbench: private notes repo, no CI by design
   vulnscope-ai: archived (read-only)
 
-# Risk acceptances. sync.py fails (and reports) once an exception expires.
-# - repo: example
-#   control: dependencies
-#   reason: "weasyprint < 70 has no fixed release yet"
+# Risk acceptances, decided once instead of on every PR. The gate reads this list
+# from main on every run, so a new entry works without a release. Matching
+# findings never block and show as "accepted" in the PR comment. Once `expires`
+# passes, the finding blocks again and sync.py reports it (max 180 days out).
+#   control: secrets | sast | dependencies | iac | *
+#   narrow with any of: rule (glob on rule id), package (dependency name), path (glob)
+# - repo: appsec-lens-aws
+#   control: iac
+#   rule: DS-0002
+#   path: Containerfile
+#   reason: "base image needs root for apt; drops privileges at runtime"
 #   owner: hel-isa
 #   expires: 2027-03-31
 exceptions: []

@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: check = report only, apply = fix rulesets, apply+callers = also open caller PRs
+        description: check = report only, apply = fix rulesets/settings, apply+callers = also open caller and pin-actions PRs
         type: choice
         options: [check, apply, apply+callers]
         default: check
@@ -53,7 +53,7 @@ jobs:
           args=(--report report.md)
           case "$MODE" in
             apply) args+=(--apply) ;;
-            apply+callers) args+=(--apply --add-caller) ;;
+            apply+callers) args+=(--apply --add-caller --pin-actions) ;;
           esac
           [ -n "$REPO" ] && args+=(--repo "$REPO")
           # The step shell runs with -e, so capture the exit code instead of letting
