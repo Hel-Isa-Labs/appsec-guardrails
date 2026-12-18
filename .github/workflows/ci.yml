@@ -23,13 +23,18 @@ jobs:
       - run: pip install -r scripts/requirements.txt
       - name: Validate catalog and rulesets
         run: python scripts/validate.py
+      - name: Unit tests (gate scripts and sync)
+        run: python -m unittest discover -s tests -v
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
-  # Dogfood: the gate runs on its own repo through a local path, so changes are
-  # tested before the v1 tag moves.
+  # Dogfood: the gate runs on its own repo through a local path, with the gate
+  # scripts from this same commit, so changes are tested before the tag moves.
   appsec-gate:
     uses: ./.github/workflows/gate.yml
     permissions:
       contents: read
       security-events: write
+      pull-requests: write
+    with:
+      platform-ref: ${{ github.event.pull_request.head.sha || github.sha }}

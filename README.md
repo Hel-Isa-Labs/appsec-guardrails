@@ -10,10 +10,11 @@ mandatory. A nightly job finds and reports drift.
 | Piece | What it does |
 |---|---|
 | `catalog.yaml` | Every governed repo, its tier (`baseline` or `flagship`), stack, and time-boxed exceptions |
-| `.github/workflows/gate.yml` | Reusable workflow: gitleaks (secrets), Semgrep (SAST, SARIF to code scanning), OSV-Scanner (dependencies), Trivy (IaC). Ends in one aggregator job |
-| `caller/appsec.yml` | The ~15-line file each repo carries as `.github/workflows/appsec.yml` |
+| `.github/workflows/gate.yml` | Reusable workflow: gitleaks (secrets), Semgrep (SAST, SARIF to code scanning), OSV-Scanner (dependencies), Trivy (IaC). Ends in one aggregator job, plus one PR summary comment |
+| `gate/` | Gate logic: run each scanner on the PR and its merge-base (`run.sh`), decide what blocks (`evaluate.py`), triage (`triage.py`), PR comment (`report.py`). See [docs/v2.md](docs/v2.md) |
+| `caller/appsec.yml` | The file each repo carries as `.github/workflows/appsec.yml` (gate pinned to a SHA, plus Dependabot auto-merge) |
 | `rulesets/*.json` | Branch rulesets applied to each repo's default branch |
-| `scripts/sync.py` | Applies rulesets, checks preconditions, opens caller PRs, reports drift |
+| `scripts/sync.py` | Applies rulesets and settings, checks preconditions, opens caller and pin-actions PRs, reports drift |
 | `scripts/validate.py` | Offline checks on catalog and rulesets (runs in CI) |
 | `.github/workflows/sync.yml` | Nightly drift check; manual `apply` mode; opens a `drift` issue |
 
@@ -29,10 +30,13 @@ mandatory. A nightly job finds and reports drift.
 3. **Merge without self-approval or bypass.** GitHub never lets an author approve their own PR, so for a
    single maintainer the rulesets require a PR and green checks with 0 approvals, and nobody is a
    bypass actor. Every change, including the owner's, goes through a PR.
-4. **Versioned rollout.** Repos pin `gate.yml@v1`. Changes are dogfooded on this repo's own CI,
-   then the `v1` tag moves. Breaking changes ship as `v2`.
+4. **Versioned rollout.** Repos pin the gate to the commit SHA of the current tag (`v2`), written by sync.
+   Changes are dogfooded on this repo's own CI, then the tag moves and sync opens caller PRs.
+   Breaking changes ship as a new major tag.
 5. **Exceptions are data.** Opt-outs live in `catalog.yaml` with reason, owner and an expiry of at most
-   180 days. Expired exceptions show up as drift.
+   180 days. The gate reads them from `main` on every run; expired exceptions block again and show up as drift.
+6. **Only new findings block (v2).** A PR is compared with its merge-base, so existing debt is reported
+   but never blocks unrelated work. Dependency findings block only when a fixed version exists.
 
 ## Tiers
 
