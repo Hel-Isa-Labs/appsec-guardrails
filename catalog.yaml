@@ -52,7 +52,9 @@ repos:
   appsec-contextual-triage:
     tier: flagship
     stack: [python]
-    extra_checks: ["Analyze (python)", "triage-phase1"]
+    # No "Analyze (python)": CodeQL default setup doesn't run on Dependabot PRs, so
+    # requiring it blocks them forever. The flagship code_scanning rule covers CodeQL.
+    extra_checks: ["triage-phase1"]
   appsec-lens-aws:
     tier: flagship
     stack: [python]
