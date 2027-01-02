@@ -68,6 +68,9 @@ env:
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   BLOCK_ON_PUSH: ${{ inputs.block-on-push }}
+  # Dependabot PRs can merge themselves, so they may not add any known
+  # vulnerability, including ones without a fix yet.
+  BLOCK_UNFIXED: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
 
 jobs:
   secrets:

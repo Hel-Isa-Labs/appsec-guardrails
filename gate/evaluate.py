@@ -5,7 +5,9 @@ v2 rules (see docs/v2.md):
   * Only NEW findings block: a finding blocks if it is not also present on the
     PR's base commit. Existing findings are reported, never blocking.
   * Dependencies block only when a fixed version exists (otherwise there is
-    nothing the author can do; Dependabot alerts keep tracking it).
+    nothing the author can do; Dependabot alerts keep tracking it). With
+    --block-unfixed (Dependabot PRs, which can merge themselves) a new one
+    blocks even without a fix.
   * Findings matching an active exception in catalog.yaml never block.
     Expired exceptions are ignored and called out in the summary.
   * On push / schedule (no base), nothing blocks unless --block-without-base.
@@ -201,7 +203,7 @@ def match_exception(f: dict, control: str, excs: list[dict]):
 
 
 # ------------------------------------------------------------------ main
-def evaluate(tool, head, base, has_base, active, block_without_base):
+def evaluate(tool, head, base, has_base, active, block_without_base, block_unfixed=False):
     control = CONTROL[tool]
     base_keys = {f["key"] for f in base} if has_base else set()
     seen, findings = set(), []
@@ -221,7 +223,7 @@ def evaluate(tool, head, base, has_base, active, block_without_base):
             reasons.append("already on base branch")
         if exc:
             reasons.append("accepted in catalog.yaml")
-        if tool == "osv" and not f.get("fixable"):
+        if tool == "osv" and not f.get("fixable") and not (block_unfixed and f["new"]):
             reasons.append("no fixed version yet")
         f["blocking"] = not reasons
         f["why_not_blocking"] = "; ".join(reasons)
@@ -240,6 +242,8 @@ def main() -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--block-without-base", action="store_true")
+    ap.add_argument("--block-unfixed", action="store_true",
+                    help="new dependency findings block even when no fixed version exists")
     ap.add_argument("--today", help="override date (tests)")
     a = ap.parse_args()
 
@@ -249,7 +253,7 @@ def main() -> int:
     has_base = bool(a.base) and Path(a.base).exists()
     base = parse(_load(a.base), a.base_src) if has_base else []
     active, expired = load_exceptions(a.catalog, a.repo, today)
-    findings = evaluate(a.tool, head, base, has_base, active, a.block_without_base)
+    findings = evaluate(a.tool, head, base, has_base, active, a.block_without_base, a.block_unfixed)
 
     blocking = [f for f in findings if f["blocking"]]
     Path(a.out).write_text(json.dumps({

@@ -31,7 +31,8 @@ jobs:
       # ai-triage: true          # local-LLM triage notes (adds ~3 min)
 
   # Dependabot patch/minor updates merge themselves once every required check
-  # (including the gate) passes. Major updates wait for a person.
+  # (including the gate) passes. The gate blocks them if they add any known
+  # vulnerability, even one without a fix. Major updates wait for a person.
   dependabot-automerge:
     needs: appsec-gate
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
@@ -44,7 +45,8 @@ jobs:
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Enable auto-merge for patch and minor updates
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        # Allow-list: an unknown or empty update type waits for a person.
+        if: contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'), steps.meta.outputs.update-type)
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ github.token }}

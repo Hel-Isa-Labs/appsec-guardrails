@@ -103,6 +103,13 @@ class TestOsv(Base):
         self.assertEqual(rc, 0)
         self.assertIn("no fixed version", out["findings"][0]["why_not_blocking"])
 
+    def test_block_unfixed_blocks_only_new_ones(self):
+        doc = osv_doc("foo", "1.0", "GHSA-x")
+        rc, _ = self.run_eval("osv", doc, base={"results": []}, extra=["--block-unfixed"])
+        self.assertEqual(rc, 1)
+        rc, _ = self.run_eval("osv", doc, base=doc, extra=["--block-unfixed"])
+        self.assertEqual(rc, 0)
+
     def test_version_bump_to_still_vulnerable_is_not_new(self):
         rc, out = self.run_eval("osv", osv_doc("idna", "3.9.0", "GHSA-b", fixed="3.22"),
                                 osv_doc("idna", "3.7.0", "GHSA-b", fixed="3.22"))
