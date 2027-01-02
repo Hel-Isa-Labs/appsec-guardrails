@@ -83,6 +83,7 @@ if [ -n "$base_dir" ]; then
   args+=(--base "$out/$tool-base.json" --base-src "$base_dir")
 fi
 [ "${BLOCK_ON_PUSH:-false}" = true ] && args+=(--block-without-base)
+[ "${BLOCK_UNFIXED:-false}" = true ] && args+=(--block-unfixed)
 
 set +e
 python3 "$GUARDRAILS/gate/evaluate.py" "${args[@]}"
